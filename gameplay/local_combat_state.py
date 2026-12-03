@@ -14891,6 +14891,8 @@ class LocalCombatState:
         summon = self.player_summons.get(int(actor_id))
         if summon is None:
             return False
+        if summon.definition.monster_template_id.casefold() == "dwarf_coveringfireturret":
+            return True
         identifiers = tuple(
             "".join(ch for ch in value if ch.isalnum())
             for value in (

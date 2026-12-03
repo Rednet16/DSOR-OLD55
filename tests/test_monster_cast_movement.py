@@ -1,5 +1,6 @@
 """Keep authoritative monster movement aligned with client cast animations."""
 from dataclasses import replace
+from types import SimpleNamespace
 import unittest
 
 from dso_server.gameplay.local_combat_state import LocalCombatState, MonsterMovement
@@ -47,6 +48,52 @@ class MonsterCastMovementTests(unittest.TestCase):
         return self.combat.advance_monsters(
             self.wire(self.point(23) if goal is None else goal),
             now=now, elapsed_seconds=elapsed, server_tick=round(now * 25))
+
+    def test_medusa_and_tactical_missiles_name_the_registered_target_on_each_viewer(self):
+        encounter = load_local_monster_encounter(
+            DEFAULT_STATIC_DB_PATH, "pw024_medusa_01_boss", monster_level=55,
+            active_event_flags=frozenset({"BOSS_spawn"}), scaling_difficulty=2,
+        )
+        self.use_encounter(encounter, "boss_medusa")
+        owner = 0x703C5
+        turret = self.combat.player_summon_definition(
+            fixtures.skill_database_index("dwarf_CoveringFireTurret_default"))
+        actor, = self.combat.spawn_player_summon(
+            turret, owner_actor_id=owner, position=self.home, yaw=0, level=55,
+            server_tick=2300, player_damage_range=(1, 1), now=95,
+        ).actors
+        shot, = self.combat.maybe_start_player_summon_attacks(
+            {owner: self.point(6)}, server_tick=2500, now=actor.attack_ready_at)
+        arrows = [d for d in self.combat.monsters[self.actor].attacks
+                  if "medusaranged" in d.resource_id.lower() or "medusahoming" in d.resource_id.lower()]
+        self.assertEqual(len(arrows), 4)
+        attacks = [shot]
+        for arrow in arrows:
+            self.combat.encounter = replace(self.combat.encounter, scaling_difficulty=arrow.min_difficulty)
+            self.combat.pending_monster_attacks.clear()
+            self.combat.pending_monster_projectile_attacks.clear()
+            self.combat._monster_skill_ready_at[self.actor] = {}
+            self.combat.last_monster_attack_at[self.actor] = 0
+            self.combat.monsters[self.actor] = replace(self.combat.monsters[self.actor], attacks=(arrow,), attack=arrow)
+            attack, = self.combat.maybe_start_monster_attacks(
+                self.wire(self.point(8)), target_actor_id=owner, server_tick=2500,
+                now=100 + len(attacks) * 30)
+            attacks.append(attack)
+        for attack in attacks:
+            for viewer in (owner, owner + 1):
+                with self.subTest(skill=attack.skill_index, viewer=viewer):
+                    socket = FakeSocket()
+                    session = Session(("127.0.0.1", 40300), socket)
+                    session.gameplay_character = SimpleNamespace(character_id=7)
+                    session.gameplay_remote_actor_id = viewer
+                    session.gameplay_combat_state = self.combat
+                    CharacterService._send_monster_activity_to(session, self.combat, (), (attack,), (), ())
+                    frame = RakNetServer._parse_frames(socket.sent[-1][0])[0]
+                    wire, = decode_monster_attack_batch(frame["payload"], frame["bit_length"]).attacks
+                    self.assertEqual(wire.actor_id, attack.attacker_actor_id)
+                    self.assertEqual(wire.value.target_actor_id, owner)
+                    self.assertEqual(wire.value.additional_target_actor_ids,
+                                     (owner,) * (attack.bullet_count - 1))
 
     def test_grimmag_stays_at_cast_origin_through_authored_motion_lock(self):
         encounter = load_local_monster_encounter(DEFAULT_STATIC_DB_PATH, "a0005_start_fortress_dun")

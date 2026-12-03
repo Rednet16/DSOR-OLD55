@@ -588,6 +588,10 @@ class PresenceVisualService:
             _kind, skill, pending, position, source_actor_id = event
             modifier_sources = ()
             skill_speed_multiplier = 1.0
+
+        def world_target(actor_id):
+            # An input addressed to self refers to the caster on every peer.
+            return source_actor_id if actor_id == LOCAL_PLAYER_ACTOR_ID else actor_id
         if isinstance(
             skill, (BulletSkill, TargetBulletSkill, TargetPointBulletSkill)
         ):
@@ -739,9 +743,7 @@ class PresenceVisualService:
                         skill.aim_angle,
                         skill.server_tick,
                         skill.cast_id,
-                        CharacterService._viewer_actor_id(
-                            viewer, skill.target_actor_id
-                        ),
+                        world_target(skill.target_actor_id),
                         context,
                         skill.derived_flag,
                     ),
@@ -767,13 +769,9 @@ class PresenceVisualService:
                 playback = TargetBulletSkillServerCommand(
                     replace(
                         skill,
-                        target_actor_id=CharacterService._viewer_actor_id(
-                            viewer, skill.target_actor_id
-                        ),
+                        target_actor_id=world_target(skill.target_actor_id),
                         additional_target_actor_ids=tuple(
-                            CharacterService._viewer_actor_id(
-                                viewer, target_actor_id
-                            )
+                            world_target(target_actor_id)
                             for target_actor_id in (
                                 skill.additional_target_actor_ids
                             )

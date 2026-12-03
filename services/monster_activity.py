@@ -406,9 +406,10 @@ class MonsterActivityService:
                     ),
                     yaw=float(attack.aim_angle),
                 )
-                target_actor_id = CharacterService._viewer_actor_id(
-                    s, attack.target_actor_id
-                )
+                # Targeted projectiles resolve their destination in the client actor table.
+                target_actor_id = attack.target_actor_id
+                if target_actor_id == LOCAL_PLAYER_ACTOR_ID and character is not None:
+                    target_actor_id = local_server_actor_id
                 context = SkillExecutionContext(
                     impact_tick=(
                         attack.execution_context_tick
