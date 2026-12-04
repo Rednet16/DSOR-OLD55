@@ -42,6 +42,7 @@ class EntityImpact:
     validate_trajectory: bool = False
     contact_kind: str = "direct"
     contact_center_actor_id: int | None = None
+    contact_position: tuple[float, float, float] | None = None
 
     def scheduling_tuple(self):
         return (self.target, self.projectile_index, self.distance,
@@ -67,17 +68,18 @@ CLIENT_AREA_HEIGHT_TOLERANCE = 10.0
 # Actor-targeted melee skills can arrive as a targetless TargetSkill when the
 # client loses its selected actor between input and send. Resolve that packet
 # against the forward melee contact area, as the client does for these skills.
-# This covers Ranger's Deadly Blow and the Warrior's Rage Attack / Iron Brow.
+RAGE_ATTACK = "warrior_angrystrike_default"
+HIT_RAGE_SKILLS = frozenset({RAGE_ATTACK, "warrior_mightyswing_default"})
 PLANAR_MELEE_TARGET_SKILLS = frozenset({
     "ranger_mightystab_default",
-    "warrior_angrystrike_default",
+    RAGE_ATTACK,
     "warrior_laceratingstrike_default",
 })
 PLANAR_MELEE_TARGET_VERTICAL_REACH = CLIENT_AREA_HEIGHT_TOLERANCE
 _PLANAR_MELEE_TARGET_VERTICAL_REACH_BY_SKILL = {
     # The Warrior attacks are true close-range melee. Keep their vertical
     # allowance at the same 1.5 m tolerance used by monster melee contacts.
-    "warrior_angrystrike_default": 1.5,
+    RAGE_ATTACK: 1.5,
     "warrior_laceratingstrike_default": 1.5,
 }
 
@@ -297,6 +299,8 @@ def plan_entity_skill(geometry, entities, *, origin, direction,
             geometry.resource_id
         )
         candidates = []
+        if not explicit and length <= 1e-6:
+            return EntitySkillPlan(geometry, ())
         for entity in entities:
             if explicit and entity.actor_id not in explicit:
                 continue
@@ -309,18 +313,20 @@ def plan_entity_skill(geometry, entities, *, origin, direction,
                 sample_reach = math.hypot(dx, dz)
                 if sample_reach > geometry.attack_range + size:
                     continue
-                if entity.actor_id not in explicit and length > 1e-6:
+                if not explicit:
                     forward = dx * aim[0] + dz * aim[1]
                     if forward <= 0 or (sample_reach > 1e-6 and forward / sample_reach < math.cos(math.radians(45.0))):
                         continue
-                reach = sample_reach if reach is None else min(reach, sample_reach)
+                if reach is None or sample_reach < reach:
+                    reach = sample_reach
+                    contact_position = sample
             if reach is not None:
                 priority = (0 if entity.actor_id in explicit else 1, reach)
-                candidates.append((priority, reach, entity))
+                candidates.append((priority, reach, entity, contact_position))
         candidates.sort(key=lambda c: c[0])
         impacts = [
-            EntityImpact(entity, 0, reach, reach, impact_delay)
-            for _, reach, entity in candidates[:geometry.impact_count]
+            EntityImpact(entity, 0, reach, reach, impact_delay, contact_position=sample)
+            for _, reach, entity, sample in candidates[:geometry.impact_count]
         ]
         return EntitySkillPlan(geometry, tuple(impacts))
     if not projectile:

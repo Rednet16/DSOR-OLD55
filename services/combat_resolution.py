@@ -20,7 +20,7 @@ from dso_server.protocol.gameplay_protocol import (
 from dso_server.runtime.context import *
 from dso_server.runtime import latency_stats
 from dso_server.runtime.transport import Session
-from dso_server.gameplay.local_combat_state import damage_type_ids
+from dso_server.gameplay.local_combat_state import FANATICISM_EFFECTS, damage_type_ids
 from dso_server.gameplay.player_skill_timing import apply_skill_cooldown_effect_locked
 from dso_server.gameplay.player_combat_stats import (
     incoming_damage_multipliers_for_opponent,
@@ -3392,6 +3392,10 @@ class CombatResolutionService:
                             if previous is not None else 0
                         )
                     )
+                # Each Fanaticism occurrence has its own timer and contributes
+                # one speed bonus. A counted occurrence would multiply it again.
+                if definition.resource_id in FANATICISM_EFFECTS:
+                    stack_index = 0
                 instance_id = int(
                     s.gameplay_next_status_effect_instance_id
                 )

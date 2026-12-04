@@ -10,6 +10,7 @@ from dso_server.runtime.context import *
 from dso_server.gameplay.combat_entities import (
     CombatEntity,
     ORBITING_MOTION_TYPES,
+    HIT_RAGE_SKILLS,
     bullet_flight_reach,
     impact_status_effects,
     plan_entity_skill,
@@ -1266,6 +1267,9 @@ class PVPCombatService:
                 critical_hit=critical_hit,
                 blocked=blocked,
                 impact_geometry=geometry,
+                hit_resource_gain_fraction=(
+                    geometry.resource_gain_fraction if geometry.resource_id.casefold() in HIT_RAGE_SKILLS else 0.0
+                ),
                 impact_origin=tuple(float(value) for value in impact_origin),
                 impact_direction=tuple(float(value) for value in direction),
                 impact_projectile=projectile,
@@ -1579,6 +1583,12 @@ class PVPCombatService:
                 "nohealth",
                 server_tick=int(server_tick),
                 event_seed=int(event_seed),
+            )
+        gain = getattr(pending, "hit_resource_gain_fraction", 0.0)
+        if gain > 0 and damage > 0:
+            CharacterService._apply_player_skill_resource(
+                s, pending.combat, skill_index=pending.skill_index, modifier_sources=(),
+                now=time.perf_counter(), hit_gain_fraction=gain, hit_cast_id=pending.cast_id,
             )
         if not target_is_summon and damage > 0:
             CharacterService._cancel_respawn_protection(s)

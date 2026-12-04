@@ -346,24 +346,25 @@ class MonsterActivityService:
                             if attack.command_id == SHIFTED_SKILL_COMMAND
                             else attack.position
                         )
-                        CharacterService._schedule_player_location_visuals(
-                            s,
-                            combat,
-                            location_visuals,
-                            position=tuple(
-                                float(value)
-                                for value in location_origin[:3]
-                            ),
-                            yaw=float(attack.aim_angle),
-                            server_tick=attack.server_tick,
-                            owner_actor_id=int(attack.attacker_actor_id),
-                            cast_id=int(attack.server_tick),
-                            delay_seconds=location_delay,
-                            source_skill_index=int(attack.skill_index),
-                            cast_started_at=(
-                                float(attack.due_at) - location_delay
-                            ),
-                        )
+                        for origin in (location_origin, *attack.extra_target_positions):
+                            CharacterService._schedule_player_location_visuals(
+                                s,
+                                combat,
+                                location_visuals,
+                                position=tuple(
+                                    float(value)
+                                    for value in origin[:3]
+                                ),
+                                yaw=float(attack.aim_angle),
+                                server_tick=attack.server_tick,
+                                owner_actor_id=int(attack.attacker_actor_id),
+                                cast_id=int(attack.server_tick),
+                                delay_seconds=location_delay,
+                                source_skill_index=int(attack.skill_index),
+                                cast_started_at=(
+                                    float(attack.due_at) - location_delay
+                                ),
+                            )
                     # A helper its ally aura wakes casts its own ground
                     # effect at once (Khalys's andermight flood, from the
                     # wave spawner: combat.monster_activated_location_visuals).

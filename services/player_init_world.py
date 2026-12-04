@@ -29,6 +29,7 @@ from dso_server.protocol.world_loot_protocol import (
     build_map_item_spawnpoint_drops,
 )
 from dso_server.protocol.reward_protocol import (
+    DAILY_LOGIN_NOTIFICATION_KIND, daily_login_notification_guid,
     ANNIVERSARY_OCP_PRODUCT_KEYS,
     daily_login_offers,
     resolve_ocp_booking_reward,
@@ -1120,14 +1121,8 @@ class PlayerInitializationWorldService:
         if DAILY_LOGIN_REWARDS_ENABLED and daily_day is not None:
             notifications += (
                 make_notification_entry(
-                    6,
-                    uuid.uuid5(
-                        uuid.NAMESPACE_URL,
-                        "dso-local-daily-login:"
-                        + str(getattr(character, "character_id", 0))
-                        + ":"
-                        + now.date().isoformat(),
-                    ).bytes,
+                    DAILY_LOGIN_NOTIFICATION_KIND,
+                    daily_login_notification_guid(character.character_id, now.date()),
                     (
                         0x0DB05EC2,
                         server_time() & 0xFFFFFFFF,

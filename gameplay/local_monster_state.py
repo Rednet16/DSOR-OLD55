@@ -1092,6 +1092,12 @@ class MonsterAttackDefinition:
     # Some boss summons are authored as UserStatusEffects Minion programs,
     # without a SummonMonsterId on the skill or monster template.
     status_summon: bool = False
+    projectile_impact_count: int = 1
+    orbit_search_radius: float = 0.0
+
+    @property
+    def herald_nova(self) -> bool:
+        return self.resource_id.startswith("pw_herald_base_nova")
 
     @property
     def support(self) -> bool:
@@ -1099,7 +1105,7 @@ class MonsterAttackDefinition:
 
         return (
             self.self_buff
-            or self.status_summon
+            or (self.status_summon and not self.herald_nova)
             or (
                 bool(self.summon_template)
                 and self.damage_modifier <= 0.0
@@ -2345,7 +2351,7 @@ _RUNTIME_SKILL_ROW_QUERY = """
            COALESCE(s.Angle, 0),
            COALESCE(s.SkillBulletId, ''),
            COALESCE(b.StaticCollision, 0),
-           COALESCE(s.Hidden, 0)
+           COALESCE(s.Hidden, 0), COALESCE(b.ImpactCount, 1), COALESCE(b.TargetSearchRadius, 0)
     FROM _Template_Skill AS s
     LEFT JOIN _Template_SkillBullet AS b
       ON b.Id=s.SkillBulletId
@@ -2608,6 +2614,8 @@ def _load_runtime_template(
                         motion_type=str(skill_row[14] or "Straight"),
                         start_offset=start_offset,
                         static_collision=bool(skill_row[36] or 0),
+                        projectile_impact_count=int(skill_row[38]),
+                        orbit_search_radius=float(skill_row[39]),
                         loop_start_frame=max(0, int(skill_row[18])),
                         damage_types=_parse_damage_types(skill_row[20]),
                         cooldown=max(0.0, float(skill_row[21] or 0.0)),

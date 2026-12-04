@@ -1,6 +1,7 @@
 """Target loss is a normal client input, not a malformed combat packet."""
 
 import struct
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -84,8 +85,11 @@ class TargetSkillInputTests(unittest.TestCase):
             patch.object(CharacterServer, "_record_monster_targeting_result"),
         ):
             payload, session.current_message_bit_length = target_packet(0)
-            CharacterServer._handle_spatial_skill(session, payload)
-            resource.assert_not_called()
+            with patch.object(player_combat.time, "perf_counter", return_value=time.perf_counter() - 3):
+                CharacterServer._handle_spatial_skill(session, payload)
+            resource.assert_called_once()
+            self.assertTrue(resource.call_args.kwargs["defer_gain"])
+            resource.reset_mock()
             self.assertFalse(combat.pending_runtime_player_hits)
             payload, session.current_message_bit_length = target_packet(monster)
             CharacterServer._handle_spatial_skill(session, payload)

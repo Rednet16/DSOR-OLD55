@@ -7,6 +7,7 @@ from dso_server.protocol.command_ids import command_id, UNAVAILABLE_COMMAND_ID
 from dataclasses import dataclass
 from contextlib import closing
 import json
+import uuid
 from datetime import date, timedelta
 from pathlib import Path
 import re
@@ -253,7 +254,7 @@ def decode_notification_action(payload: bytes) -> NotificationAction:
     timestamp = reader.read_string()
     _finish_padding(reader, "Notification action")
     try:
-        document = json.loads(raw_payload)
+        document = {} if not raw_payload and kind == DAILY_LOGIN_NOTIFICATION_KIND else json.loads(raw_payload)
     except json.JSONDecodeError as exc:
         raise ValueError("notification payload is not JSON") from exc
     if not isinstance(document, dict):
@@ -660,6 +661,15 @@ def load_payment_signin_rewards(
         return tuple(definitions)
     finally:
         database.close()
+
+
+DAILY_LOGIN_NOTIFICATION_KIND = 6
+
+
+def daily_login_notification_guid(character_id: int, day: date) -> bytes:
+    return uuid.uuid5(
+        uuid.NAMESPACE_URL, f"dso-local-daily-login:{character_id}:{day.isoformat()}",
+    ).bytes
 
 
 def pending_daily_login_day(

@@ -749,12 +749,9 @@ def decode_monster_attack_batch(
             movements.append(MoveServerCommand(move, reader.read_uint32_le()))
         elif command_id == SKILL_COMMAND:
             base_vals = _read_skill_base(reader)
-            value = SkillCast(*base_vals[:5])
-            attacks.append(
-                SkillServerCommand(
-                    value, 0, SkillExecutionContext(0, 0, 0, 0, 0, (0.0, 0.0, 0.0), False)
-                )
-            )
+            value = SkillCast(*base_vals)
+            actor_id = reader.read_uint32_le()
+            attacks.append(SkillServerCommand(value, actor_id, _read_skill_context(reader)))
         elif command_id == TARGET_SKILL_COMMAND:
             base_vals = _read_skill_base(reader)
             target = reader.read_uint32_le()

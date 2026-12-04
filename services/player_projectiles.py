@@ -379,6 +379,13 @@ class PlayerProjectileService:
             if not bool(getattr(resolution, "damage_immune", False))
         )
         if source_actor_id is not None and effective_pairs:
+            for hit, result in effective_pairs:
+                gain = getattr(hit, "hit_resource_gain_fraction", 0.0)
+                if gain > 0 and result.damage > 0:
+                    CharacterService._apply_player_skill_resource(
+                        s, combat, skill_index=hit.skill_index, modifier_sources=(),
+                        now=now, hit_gain_fraction=gain, hit_cast_id=hit.cast_id,
+                    )
             # Caster-targeted set rules carry their own authored trigger.
             # `ON:SkillStart` ones were already sent when the cast went out;
             # only the target events this batch actually satisfied belong here.

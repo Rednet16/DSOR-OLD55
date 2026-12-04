@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import math
 import os
-from dso_server.gameplay.combat_entities import PLANAR_MELEE_TARGET_SKILLS
+from dso_server.gameplay.combat_entities import HIT_RAGE_SKILLS, PLANAR_MELEE_TARGET_SKILLS, RAGE_ATTACK
+from dso_server.gameplay.local_combat_state import FANATICISM_EFFECTS
+from dso_server.gameplay.status_runtime_catalog import load_status_runtime_catalog
 
 from dso_server.runtime.context import *
 from dso_server.runtime import latency_stats
@@ -19,6 +21,23 @@ from dso_server.gameplay.player_skill_timing import (
 SKILL_TRACE = os.getenv("DSO_SKILL_TRACE", "0").strip().lower() in {
     "1", "true", "yes",
 }
+
+
+def _cast_modifier_sources(combat, skill_index, character, sources):
+    """Apply OFF:SkillStartExceptAngryStrike to the new cast's stat snapshot."""
+    if not sources or int(character.class_id) != 0:
+        return sources, ()
+    geometry = combat._load_player_skill_geometry(skill_index)
+    if geometry is None or geometry.resource_id.casefold() == RAGE_ATTACK:
+        return sources, ()
+    names = load_status_runtime_catalog(combat.encounter.static_database_path).effect_names
+    ended = {
+        source.effect_id for source in sources
+        if names.get(getattr(source, "effect_id", None)) in FANATICISM_EFFECTS
+    }
+    if ended:
+        sources = tuple(source for source in sources if getattr(source, "effect_id", None) not in ended)
+    return sources, ended
 
 
 class PlayerCombatService(PlayerCastTimingService):
@@ -99,6 +118,7 @@ class PlayerCombatService(PlayerCastTimingService):
                     s, combat, skill_index=skill_index,
                     modifier_sources=tuple(modifier_sources), now=now,
                     on_commit=resource_committed,
+                    defer_gain=geometry.resource_id.casefold() in HIT_RAGE_SKILLS,
                 )
             except Exception:
                 if not committed:
@@ -465,9 +485,13 @@ class PlayerCombatService(PlayerCastTimingService):
                 inventory = s.gameplay_inventory
 
         modifier_effect_ids = CharacterService._active_skill_modifier_sources(s)
+        ended_effect_ids = ()
         phase.mark("lock and sources")
         if rejection is None:
             if character is not None:
+                modifier_effect_ids, ended_effect_ids = _cast_modifier_sources(
+                    combat, skill.skill_index, character, modifier_effect_ids,
+                )
                 player_stats = calculate_player_combat_stats(
                     encounter.static_database_path,
                     cache_owner=s,
@@ -574,6 +598,10 @@ class PlayerCombatService(PlayerCastTimingService):
                     )
                 return
         phase.mark("timing gate")
+        if rejection is None and runtime_cast and ended_effect_ids:
+            CharacterService._end_player_runtime_effects(
+                s, lambda entry: entry.effect_id in ended_effect_ids, label="fanaticism-ended",
+            )
         if rejection is None:
             CharacterService._cancel_mount_cast(s, "combat skill started")
         phase.mark("mount cast cancel")
@@ -962,7 +990,9 @@ class PlayerCombatService(PlayerCastTimingService):
             geometry is not None
             and geometry.resource_id.casefold() in PLANAR_MELEE_TARGET_SKILLS
         )
-        if command_id == TARGET_SKILL_COMMAND and client_skill.target_actor_id == 0 and not is_planar_melee:
+        if (
+            command_id == TARGET_SKILL_COMMAND and client_skill.target_actor_id == 0 and not is_planar_melee
+        ):
             # Target loss is a no-op before mount, resource, cooldown, or hit
             # side effects. Never turn it into an untargeted area attack.
             with s.flow_lock:
@@ -1056,6 +1086,9 @@ class PlayerCombatService(PlayerCastTimingService):
         if rejection is None:
             modifier_effect_ids = (
                 CharacterService._active_skill_modifier_sources(s)
+            )
+            modifier_effect_ids, ended_effect_ids = _cast_modifier_sources(
+                combat, client_skill.skill_index, character, modifier_effect_ids,
             )
             player_stats = calculate_player_combat_stats(
                 encounter.static_database_path,
@@ -1174,6 +1207,10 @@ class PlayerCombatService(PlayerCastTimingService):
             )
         ):
             return
+        if rejection is None and source_actor_id is not None and ended_effect_ids:
+            CharacterService._end_player_runtime_effects(
+                s, lambda entry: entry.effect_id in ended_effect_ids, label="fanaticism-ended",
+            )
         if rejection is None:
             CharacterService._cancel_mount_cast(s, "combat skill started")
             CharacterService._remove_mount_ride(s, reason="combat skill started")

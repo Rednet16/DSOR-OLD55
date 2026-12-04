@@ -7,6 +7,8 @@ from dataclasses import replace
 
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
+from dso_server.protocol.commerce_protocol import InventoryFullError
+from dso_server.protocol.gameplay_protocol import inventory_full_message
 from dso_server.protocol.gem_protocol import ITEM_INFO_COMMAND
 from dso_server.protocol.membership_protocol import session_membership_is_active
 
@@ -1812,14 +1814,11 @@ class InventoryMapService:
             # lost from the visible inventory.
             if inventory is not None:
                 try:
+                    response = [ServerCommand(INVENTORY_INFO_COMMAND, inventory, actor_id)]
+                    if isinstance(exc, InventoryFullError):
+                        response.append(ServerCommand(MESSAGE_COMMAND, inventory_full_message(), 0))
                     packet, packet_bits = encode_server_command_batch(
-                        (
-                            ServerCommand(
-                                INVENTORY_INFO_COMMAND,
-                                inventory,
-                                actor_id,
-                            ),
-                        ),
+                        tuple(response),
                         include_terminator=True,
                     )
                     s.send_reliable_ordered_split(

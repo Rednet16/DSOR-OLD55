@@ -776,6 +776,7 @@ class MonsterCombatService(
         if owner_snapshot is None:
             return False
         combat = combat_candidate
+        herald_ring_visuals = []
         last_move = owner_snapshot.last_move
         combat_targets = [
             (actor_id, position, target_session)
@@ -812,6 +813,12 @@ class MonsterCombatService(
                 for _caster_id, attack in combat.pending_monster_attack_items()
                 if attack.due_at <= now
             )
+            if combat.encounter.map_id == "pw018_herold_01_boss" and (
+                due_attack_actor_ids or combat.player_location_visuals
+            ):
+                # Meteors, orbit contacts and lingering fire can hit a party
+                # member other than the actor named in the cast packet.
+                due_attack_actor_ids = frozenset(actor for actor, _, _ in combat_targets)
         mark_phase(s, "target-stats")
         (
             combat_targets,
@@ -1302,6 +1309,7 @@ class MonsterCombatService(
                             finalize_area_attacks=(
                                 target_index == len(combat_targets) - 1
                             ),
+                            herald_ring_visuals=herald_ring_visuals,
                         )
                     )
                     # Standing in a boss's flood, quake or breath.
@@ -1472,6 +1480,13 @@ class MonsterCombatService(
             actor_id: target_session
             for actor_id, _position, target_session in combat_targets
         }
+        for actor_id, effect, position, yaw in herald_ring_visuals:
+            for viewer in target_sessions.values():
+                CharacterService._send_entity_status_effects(
+                    viewer, (effect,), actor_id=actor_id, server_tick=server_tick,
+                    position=position, yaw=yaw, label="herald-nova-ring",
+                )
+
         # Player summon UserStatusEffects travel on MonsterAttack for client
         # playback, but their enemy auras also need an authoritative server
         # location visual. That visual is what applies Tesla's lightning DoT

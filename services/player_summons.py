@@ -460,6 +460,7 @@ class PlayerSummonService:
             "player-location-start",
             int(owner_actor_id),
             int(cast_id),
+            tuple(position),
             tuple(int(effect.effect_id) for effect in definitions),
         )
         with s.flow_lock:

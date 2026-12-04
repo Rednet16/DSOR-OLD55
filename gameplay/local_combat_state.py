@@ -39,6 +39,8 @@ from dso_server.gameplay.combat_entities import (
     impact_status_effects,
     scaled_skill_damage,
     PLANAR_MELEE_TARGET_SKILLS,
+    RAGE_ATTACK,
+    HIT_RAGE_SKILLS,
     planar_melee_target_vertical_reach,
     CLIENT_AREA_HEIGHT_TOLERANCE,
 )
@@ -179,11 +181,12 @@ STATUS_EFFECTS_DISABLED = _status_effects_disabled(
 # The R225 skill rows omit ON for these talent buffs. In retail they are
 # impact events, so treating the default UserStatusEffects trigger as
 # skillstart grants them on a cast (and can miss additional targets entirely).
+FANATICISM_EFFECTS = frozenset({
+    "warrior_angrystrike_frenzy_talent_attackspeed",
+    "warrior_angrystrike_frenzy_talent_movementspeed",
+})
 _PLAYER_SKILL_STACK_EVENT_TRIGGERS = {
-    "warrior_angrystrike_default": {
-        "warrior_angrystrike_frenzy_talent_attackspeed": "hitcritical",
-        "warrior_angrystrike_frenzy_talent_movementspeed": "hitcritical",
-    },
+    RAGE_ATTACK: dict.fromkeys(FANATICISM_EFFECTS, "hit"),
     "warrior_mightybash_default": {
         "warrior_mightybash_increased_attack_speed": "hit",
     },
@@ -1596,6 +1599,7 @@ class PendingPlayerHit:
     # impacts may also use movement published after the cast, but must not
     # retroactively hit a monster from an older point in its path.
     target_contact_position: tuple[float, float, float] | None = None
+    hit_resource_gain_fraction: float = 0.0
     # Exact world-space aim point for ground-targeted projectile effects.
     impact_center: tuple[float, float, float] | None = None
 
@@ -1721,6 +1725,8 @@ class MonsterAttack:
     # strikes every player it passes. 0.0: not a lane shot.
     lane_release_at: float = 0.0
     lane_reach: float = 0.0
+    orbit_path: tuple[tuple[float, float], ...] = ()
+    orbit_contacts: int = 0
 
 
 HOMING_MOTION_TYPES = frozenset({"homing", "lockonhoming"})
@@ -2417,6 +2423,7 @@ class LocalCombatState:
         # their aura visual still includes that player.
         self.player_location_owner_auras: dict[tuple[int, int], tuple[VictimStatusEffectDefinition, float]] = {}
         self._next_player_location_visual_id = 0x00010000
+        self._player_proc_claims = {}
         self._monster_location_visual_casts: set[
             tuple[int, int, int]
         ] = set()
@@ -4945,6 +4952,35 @@ class LocalCombatState:
                     )
                 )
         return self.active_player_location_visuals(now=current_time)
+
+    PLAYER_PROC_CLAIM_SECONDS = 10.0
+
+    def claim_player_proc_cast(
+        self, actor_id: int, proc_key: int, cast_id: int,
+        *, now: float | None = None,
+    ) -> bool:
+        """Claim one player proc for one cast; claims expire after 10 s.
+
+        Separate from ``claim_monster_location_visual_cast``: the client
+        picks cast ids, so a reused id must only be blocked while the
+        original cast can still be landing impacts.
+        """
+
+        current_time = time.perf_counter() if now is None else float(now)
+        ttl = float(self.PLAYER_PROC_CLAIM_SECONDS)
+        key = (int(actor_id), int(proc_key), int(cast_id) & 0xFFFFFFFF)
+        with self.lock:
+            claims = self._player_proc_claims
+            claimed_at = claims.get(key)
+            if claimed_at is not None and current_time - claimed_at < ttl:
+                return False
+            if len(claims) >= 512:
+                for stale in [
+                    k for k, t in claims.items() if current_time - t >= ttl
+                ]:
+                    del claims[stale]
+            claims[key] = current_time
+        return True
 
     def claim_monster_location_visual_cast(
         self, actor_id: int, skill_index: int, server_tick: int,
@@ -11082,6 +11118,15 @@ class LocalCombatState:
                 )
             ):
                 continue
+            if definition.resource_id in {"boss_herald_double_meteor", "boss_herald_double_orb",
+                                         "boss_herald_lowhealth"}:
+                timers = self._monster_skill_ready_at.get(actor_id, {})
+                starts = now + definition.delay_ticks / SERVER_TICKS_PER_SECOND
+                for kind, args in self._status_modifier_program(definition.effect_id):
+                    if kind.casefold() == "activecooldown" and len(args) >= 3 and args[1] == "relative":
+                        for group in args[2:]:
+                            if timers.get(group, 0.0) > starts:
+                                timers[group] = starts + (timers[group] - starts) * max(0.0, 1.0 + float(args[0]))
             # Phase effects remove the prior effect on the server as their
             # StartModifiers do on the client (notably phase 02 removes the
             # phase 01 armor/resistance immunity).
@@ -14011,7 +14056,7 @@ class LocalCombatState:
         if plan is None:
             return ()
         geometry = plan.geometry
-        candidates = [(impact.distance, impact.target.actor_id, impact.target)
+        candidates = [impact
                       for impact in plan.impacts if impact.target.actor_id in self.monsters
                       and self.monster_hostile_to_player(
                           impact.target.actor_id, source_actor_id)]
@@ -14019,9 +14064,9 @@ class LocalCombatState:
         current_time = time.perf_counter() if now is None else float(now)
 
         pending_hits = []
-        for impact_index, (distance, _actor_id, monster) in enumerate(
-            candidates
-        ):
+        for impact_index, impact in enumerate(candidates):
+            monster = impact.target
+            distance = impact.distance
             damage_immune = not self._ammunition_can_hit(
                 monster.actor_id, ammunition_types
             )
@@ -14084,7 +14129,10 @@ class LocalCombatState:
                         else 0.0
                     )
                 ),
-                target_contact_position=tuple(monster.observed_position),
+                target_contact_position=impact.contact_position or tuple(monster.observed_position),
+                hit_resource_gain_fraction=(
+                    geometry.resource_gain_fraction if geometry.resource_id.casefold() in HIT_RAGE_SKILLS else 0.0
+                ),
                 damage_modifier=target_geometry.damage_modifier,
                 damage_type=target_geometry.damage_type,
                 player_minimum_damage=(
@@ -17582,6 +17630,24 @@ class LocalCombatState:
                     lane_release_at=current_time + release_delay,
                     lane_reach=direction_length,
                 )
+            if definition.resource_id == "pw_herald_base_flameorb":
+                # R225 BulletSkillCommand carries velocity per tick and the
+                # resolved orbit direction. Use those same values for hits.
+                step = definition.projectile_velocity / SERVER_TICKS_PER_SECOND
+                variant = int(deterministic_combat_roll(0x4F5242, actor_id, start_tick) >= 0.5)
+                ticks = int(definition.projectile_lifetime * SERVER_TICKS_PER_SECOND)
+                offset_x, offset_z = self._bullet_spawn_offset(definition.start_offset, yaw)
+                spawn_x, spawn_z = monster_position[0] + offset_x, monster_position[2] + offset_z
+                orbit_path = self._herald_orb_path(
+                    monster_position, (spawn_x, spawn_z), yaw, variant,
+                    step, 2.0 * definition.orbit_search_radius, ticks,
+                )
+                end_tick = (start_tick + animation_hit_frame + ticks) & 0xFFFFFFFF
+                attack = replace(
+                    attack, orbit_path=orbit_path, variant=variant,
+                    direction=(-math.sin(yaw) * step, 0.0, -math.cos(yaw) * step, 0.0),
+                    due_at=current_time + release_delay, execution_context_tick=end_tick,
+                )
             if (
                 attack.command_id in {
                     BULLET_SKILL_COMMAND,
@@ -17650,13 +17716,24 @@ class LocalCombatState:
                 self.monster_last_published_positions[actor_id] = monster_position
             self._monster_skill_cursors[actor_id] = skill_cursor + 1
             if definition.cooldown > 0.0:
-                self._monster_skill_ready_at.setdefault(actor_id, {})[
-                    _cooldown_key(definition)
-                ] = current_time + definition.cooldown
+                timers = self._monster_skill_ready_at.setdefault(actor_id, {})
+                cooldown = definition.cooldown
+                if monster.template_id == "boss_herald":
+                    # Variants share a timer, but keep their last use for
+                    # fairness when several variants are eligible together.
+                    timers[definition.resource_id] = current_time
+                    for source in self._active_monster_modifier_sources(actor_id, now=current_time):
+                        for kind, args in self._status_modifier_program(source.effect_id):
+                            if (kind.casefold() == "cooldown" and len(args) >= 3
+                                    and args[1] == "relative"
+                                    and definition.resource_id.startswith(args[2])):
+                                cooldown *= max(0.0, 1.0 + float(args[0]))
+                timers[_cooldown_key(definition)] = current_time + cooldown
             if (
                 definition.self_buff
                 or definition.status_summon
                 or definition.effect_only
+                or monster.template_id == "boss_herald"
             ) and attack.user_status_effects:
                 # Its effects (enrage: speed, skill speed, immunities) are on
                 # the caster from its start; clients get them with the cast
@@ -17961,6 +18038,9 @@ class LocalCombatState:
             )
         )
 
+        if monster and monster.template_id == "boss_herald":
+            specials = tuple(sorted(specials, key=lambda skill: ready_at.get(skill.resource_id, 0.0)))
+
         available_basic_melees = tuple(
             definition
             for definition in basic_melees
@@ -18037,6 +18117,43 @@ class LocalCombatState:
             and not definition.summon_template
             and not definition.status_summon
         )
+
+    @staticmethod
+    def _bullet_spawn_offset(start_offset, yaw: float) -> tuple[float, float]:
+        """StartOffset in the caster's facing frame (yaw 0 faces -Z), world x/z.
+
+        Returns the horizontal displacement in world coordinates.
+        """
+
+        local_x = float(start_offset[0]) if start_offset else 0.0
+        local_z = float(start_offset[2]) if start_offset else 0.0
+        cos_yaw, sin_yaw = math.cos(yaw), math.sin(yaw)
+        return (
+            local_x * cos_yaw + local_z * sin_yaw,
+            -local_x * sin_yaw + local_z * cos_yaw,
+        )
+
+    @staticmethod
+    def _herald_orb_path(centre, spawn, yaw, variant, step, radius, ticks):
+        """R225 ComputeOrbitingPosition, sampled once per simulation frame."""
+        x, z = spawn
+        path = [(x, z)]
+        angular_step = (step / radius if radius > 0 else 0.0) * (1 if variant else -1)
+        for frame in range(1, ticks):
+            if frame <= 2:
+                x -= math.sin(yaw) * step
+                z -= math.cos(yaw) * step
+            else:
+                # After launch the bullet approaches the rotating point at
+                # its authored speed. It does not snap straight onto the ring.
+                heading = yaw + frame * angular_step
+                dx = centre[0] - radius * math.sin(heading) - x
+                dz = centre[2] - radius * math.cos(heading) - z
+                scale = min(1.0, step / max(1e-9, math.hypot(dx, dz)))
+                x += dx * scale
+                z += dz * scale
+            path.append((x, z))
+        return tuple(path)
 
     @staticmethod
     def _lane_missile_ends_at(attack: MonsterAttack) -> float:
@@ -18387,6 +18504,7 @@ class LocalCombatState:
         block_damage_reduction: float = 0.0,
         finalize_area_attacks: bool = False,
         target_health: list[int] | None = None,
+        herald_ring_visuals: list | None = None,
     ) -> tuple[DamageResolution, ...]:
         """Apply autonomous skill damage if the target remains in range."""
 
@@ -18447,6 +18565,7 @@ class LocalCombatState:
                     and not (definition.self_buff or definition.status_summon)
                 )
                 or aura_strike is not None
+                or definition.herald_nova or bool(attack.orbit_path)
                 or lane_shot
             ) and not targets_monster
             homing = (
@@ -18465,6 +18584,25 @@ class LocalCombatState:
                     # Its target left: it ran out with nobody flying it.
                     self._remove_pending_monster_attack(actor_id, attack)
                 continue
+            if attack.orbit_path:
+                frame = int((current_time - attack.due_at) * SERVER_TICKS_PER_SECOND + 1e-7)
+                if frame >= len(attack.orbit_path):
+                    self._remove_pending_monster_attack(actor_id, attack)
+                    continue
+                x, z = attack.orbit_path[frame]
+                touching = (
+                    math.hypot(player_world[0] - x, player_world[2] - z)
+                    <= definition.projectile_radius + _player_shape_radius()
+                    and abs(player_world[1] - attack.position[1]) <= MONSTER_MELEE_VERTICAL_REACH
+                )
+                if not touching:
+                    if player_actor_id in attack.resolved_target_actor_ids:
+                        self._replace_pending_monster_attack(actor_id, attack, replace(
+                            attack, resolved_target_actor_ids=tuple(
+                                who for who in attack.resolved_target_actor_ids if who != player_actor_id
+                            ),
+                        ))
+                    continue
             if (
                 is_multi_target_area
                 and player_actor_id in attack.resolved_target_actor_ids
@@ -18493,6 +18631,14 @@ class LocalCombatState:
                         )
                     ) & 0xFFFFFFFF,
                 )
+            if attack.orbit_path:
+                attack = replace(attack, impact_tick=(attack.server_tick + attack.hit_frame + frame) & 0xFFFFFFFF)
+                updated = replace(attack, orbit_contacts=attack.orbit_contacts + 1,
+                                  resolved_target_actor_ids=(*attack.resolved_target_actor_ids, player_actor_id))
+                if updated.orbit_contacts >= definition.projectile_impact_count:
+                    self._remove_pending_monster_attack(actor_id, attack)
+                else:
+                    self._replace_pending_monster_attack(actor_id, attack, updated)
             if not is_multi_target_area:
                 self._remove_pending_monster_attack(actor_id, attack)
             if (
@@ -18514,6 +18660,7 @@ class LocalCombatState:
                 aura_strike is None
                 and attack.definition is not None
                 and (attack.definition.self_buff or attack.definition.status_summon)
+                and not definition.herald_nova
             ):
                 continue
             if (
@@ -18581,6 +18728,10 @@ class LocalCombatState:
                     > max(0.0, definition.hit_range)
                     + PLAYER_PROJECTILE_COLLISION_RADIUS
                 ):
+                    continue
+            elif definition.herald_nova:
+                if (self._distance(target_world, attack.position) > definition.hit_range
+                        or abs(target_world[1] - attack.position[1]) > MONSTER_MELEE_VERTICAL_REACH):
                     continue
             elif (
                 self._distance(target_world, monster_position)
@@ -18845,7 +18996,7 @@ class LocalCombatState:
                         damage = previous - current
                         killed = current == 0
             if damage <= 0 and not blocked and not victim_effects:
-                if is_multi_target_area:
+                if is_multi_target_area and not attack.orbit_path:
                     self._mark_monster_area_target_resolved(
                         actor_id, attack, player_actor_id
                     )
@@ -18873,7 +19024,7 @@ class LocalCombatState:
                     blocked=blocked,
                 )
             )
-            if is_multi_target_area:
+            if is_multi_target_area and not attack.orbit_path:
                 self._mark_monster_area_target_resolved(
                     actor_id, attack, player_actor_id
                 )
@@ -18900,6 +19051,14 @@ class LocalCombatState:
                             in MONSTER_GROUND_TARGETING_TYPES
                         )
                     ):
+                        if (herald_ring_visuals is not None and attack.aura_strike
+                                and definition.resource_id == "pw_herald_base_nova_multinova"):
+                            effect = next(e for e in attack.user_status_effects
+                                          if e.resource_id == attack.aura_strike.resource_id)
+                            herald_ring_visuals.append((
+                                actor_id, replace(effect, duration_ticks=1, delay_ticks=0),
+                                self.monster_positions[actor_id], attack.aim_angle,
+                            ))
                         self._remove_pending_monster_attack(actor_id, attack)
             for actor_id, attack in tuple(self.pending_monster_attacks.items()):
                 definition = attack.definition or self.monsters[actor_id].attack

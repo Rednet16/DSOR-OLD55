@@ -4089,3 +4089,12 @@ def decode_empty_player_query_result_batch(
         raise ValueError("non-empty PlayerQueryResult branch is not modeled")
     _finish_single_batch(reader)
     return query_id
+
+
+MESSAGE_NO_FREE_INVENTORY_SLOT = 1
+
+
+def inventory_full_message() -> Message:
+    """The native "inventory full" ``MessageCommand`` body."""
+
+    return Message(MESSAGE_NO_FREE_INVENTORY_SLOT, ())

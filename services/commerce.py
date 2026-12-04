@@ -30,6 +30,8 @@ from dso_server.protocol.currency_protocol import (
 )
 
 from dso_server.runtime.context import *
+from dso_server.protocol.reward_protocol import DAILY_LOGIN_NOTIFICATION_KIND, daily_login_notification_guid
+from dso_server.protocol.inventory_codec import retain_inventory_storage_allocations, clear_inventory_storage_allocations
 from dso_server.protocol.commerce_protocol import PurchasePrice, Transaction
 from dso_server.protocol.inventory_codec import (
     InventoryInfo,
@@ -475,6 +477,8 @@ class CommerceService:
         final.changed_item_ids = []
         final.field_158 = {}
         final.field_1e0 = False
+        retain_inventory_storage_allocations(delta, created_ids)
+        clear_inventory_storage_allocations(final)
         delta.equipment_slots = {}
         final.equipment_slots = {}
         receipts, next_item_id = build_item_receipts(
@@ -1314,7 +1318,16 @@ class CommerceService:
             # only completed through the social store's invitation ledger.
             CharacterService._handle_social_notification_action(self, s, action)
             return
-        if "dailyLoginCount" not in action.payload:
+        today_date = datetime.now(timezone.utc).date()
+        with s.flow_lock:
+            character = s.gameplay_character
+            claims = dict(s.gameplay_timed_offer_purchases)
+            premium_active = bool(s.gameplay_membership_active)
+        is_daily_receipt = (
+            character is not None and action.kind == DAILY_LOGIN_NOTIFICATION_KIND
+            and action.instance_guid == daily_login_notification_guid(character.character_id, today_date)
+        )
+        if not is_daily_receipt:
             if (
                 "eventId" in action.payload
                 or action.kind == EVENT_NOTIFICATION_KIND
@@ -1345,29 +1358,16 @@ class CommerceService:
                 "reward action"
             )
             return
-        today_date = datetime.now(timezone.utc).date()
         today = today_date.isoformat()
-        with s.flow_lock:
-            claims = dict(s.gameplay_timed_offer_purchases)
-            character = s.gameplay_character
-            premium_active = bool(s.gameplay_membership_active)
         day = pending_daily_login_day(claims, today=today_date)
-        if day is None:
-            raise ValueError("daily login reward was already claimed today")
-        if character is None:
-            raise ValueError("daily login character is not initialized")
+        # R225's login widget closes on Confirm and sends subtype 3 with
+        # the displayed notification's GUID. Subtype 1 is also supported.
+        if day is None or action.subtype not in (1, 3):
+            CharacterService._accept_gameplay_state_command(s, CLIENT_NOTIFICATION_COMMAND)
+            return
         class_name = CLASS_NAMES[int(character.class_id)].lower()
-        expected_reward = daily_login_reward_group(class_name, day)
-        expected_premium = premium_daily_login_reward_group(class_name, day)
-        reward_id = str(action.payload.get("reward", ""))
-        premium_reward_id = str(action.payload.get("premiumReward", ""))
-        if (
-            reward_id != expected_reward
-            or premium_reward_id != expected_premium
-            or int(action.payload.get("dailyLoginCount", 0)) != day
-            or int(action.payload.get("rewardIndex", -1)) != day - 1
-        ):
-            raise ValueError("daily login notification does not match state")
+        reward_id = daily_login_reward_group(class_name, day)
+        premium_reward_id = premium_daily_login_reward_group(class_name, day)
         definitions = list(
             load_offer_group_rewards(
                 self.static_database_path, reward_id

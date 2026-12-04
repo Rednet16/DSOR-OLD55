@@ -36,6 +36,10 @@ from dso_server.protocol.shop_protocol import OFFER_RARITY_IDS, ShopOffer
 
 
 TRANSACTION_COMMAND = command_id("Commands::TransactionCommand", 0x005B)
+class InventoryFullError(ValueError):
+    """The granted items do not fit in the available bag slots."""
+
+
 @dataclass(frozen=True)
 class TransactionEntry:
     offer_id: str
@@ -523,7 +527,7 @@ def add_purchased_item(
         else:
             location = free_inventory_location(info)
             if location is None:
-                raise ValueError("ordinary inventory storage is full")
+                raise InventoryFullError("ordinary inventory storage is full")
             storage_name, slot = location
             getattr(info, storage_name)[new_id] = slot
             if definition.template_id.startswith('ore_') or definition.template_id.startswith('herb_'):
