@@ -94,7 +94,7 @@ class RageAttackRangeTests(unittest.TestCase):
         if first_cast:
             self.session.gameplay_last_move = None
             self.session.gameplay_spawn_position = self.origin
-        stats = SimpleNamespace(minimum_damage=10.0, maximum_damage=10.0,
+        stats = SimpleNamespace(boss_modifiers=(), minimum_damage=10.0, maximum_damage=10.0,
             pvp_damage_range=(10.0, 10.0), critical_hit_chance=0.0, critical_damage_multiplier=2.0, attack_speed=1.0, skill_modifier_sources=())
         payload, self.session.current_message_bit_length = target_packet(self.monster if selected else 0)
         with (

@@ -17599,6 +17599,7 @@ class LocalCombatState:
                 # TargetSkill does not serialize this field.
                 variant=1,
                 due_at=current_time + impact_delay,
+                cast_at=current_time,
                 projectile_origin=projectile_origin,
                 maximum_projectile_range=(
                     definition.projectile_velocity
@@ -18632,13 +18633,14 @@ class LocalCombatState:
                     ) & 0xFFFFFFFF,
                 )
             if attack.orbit_path:
-                attack = replace(attack, impact_tick=(attack.server_tick + attack.hit_frame + frame) & 0xFFFFFFFF)
+                contact_tick = (attack.server_tick + attack.hit_frame + frame) & 0xFFFFFFFF
                 updated = replace(attack, orbit_contacts=attack.orbit_contacts + 1,
                                   resolved_target_actor_ids=(*attack.resolved_target_actor_ids, player_actor_id))
                 if updated.orbit_contacts >= definition.projectile_impact_count:
                     self._remove_pending_monster_attack(actor_id, attack)
                 else:
                     self._replace_pending_monster_attack(actor_id, attack, updated)
+                attack = replace(attack, impact_tick=contact_tick)
             if not is_multi_target_area:
                 self._remove_pending_monster_attack(actor_id, attack)
             if (

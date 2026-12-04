@@ -73,7 +73,7 @@ class TargetSkillInputTests(unittest.TestCase):
         session.gameplay_presence_callback = None
         combat.monster_positions[monster] = (25.0, 0.0, 51.0)
         session.gameplay_delivered_monster_positions[monster] = combat.monster_positions[monster]
-        stats = SimpleNamespace(
+        stats = SimpleNamespace(boss_modifiers=(),
             minimum_damage=10.0, maximum_damage=10.0, pvp_damage_range=(10.0, 10.0), critical_hit_chance=0.0,
             critical_damage_multiplier=2.0, attack_speed=1.0, skill_modifier_sources=(),
         )
@@ -120,7 +120,7 @@ class TargetSkillInputTests(unittest.TestCase):
         combat.monster_positions[monster] = target
         session.gameplay_delivered_monster_positions[monster] = target
         combat.monster_health[monster] = 10000
-        stats = SimpleNamespace(
+        stats = SimpleNamespace(boss_modifiers=(),
             minimum_damage=10.0, maximum_damage=10.0, pvp_damage_range=(10.0, 10.0), critical_hit_chance=0.0,
             critical_damage_multiplier=2.0, attack_speed=1.0, skill_modifier_sources=(),
         )
@@ -166,7 +166,7 @@ class TargetSkillInputTests(unittest.TestCase):
             combat.monster_positions[actor] = position
             session.gameplay_delivered_monster_positions[actor] = position
             combat.monster_health[actor] = 10000
-        stats = SimpleNamespace(
+        stats = SimpleNamespace(boss_modifiers=(),
             minimum_damage=10.0, maximum_damage=10.0, pvp_damage_range=(10.0, 10.0),
             critical_hit_chance=0.0, critical_damage_multiplier=2.0,
             attack_speed=1.0, skill_modifier_sources=(),
