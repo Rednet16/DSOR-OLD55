@@ -238,6 +238,8 @@ class StaticPlayerCombatDatabase:
     player_skill_speed_minimum: dict[str, float]
     item_upgrade_progression: tuple[float, float, float, float] | None = None
 
+    legacy_r225: bool = False
+
     def progression_factor(self, level: int, factor_name: str) -> float:
         """Resolve one native ``LevelModifier`` progression factor."""
 
@@ -613,6 +615,7 @@ def _load_static_database(
                     "damagefactorrelative": 1.0,
                     "armorfactorabsolute": armor,
                     "armorfactorrelative": 1.0,
+                    "hpperlevel": hp,
                     "healthpointsfactorabsolute": hp,
                     "healthpointsfactorrelative": 1.0,
                     "criticalfactorabsolute": crit,
@@ -800,6 +803,7 @@ def _load_static_database(
             if factors and all(value is not None for value in factors):
                 upgrade_progression = tuple(float(value) for value in factors)
     return StaticPlayerCombatDatabase(
+        legacy_r225=legacy,
         database_path=path,
         database_revision=(int(modified_ns), int(file_size)),
         base_damage_by_class_level=base_damage,
@@ -1219,6 +1223,11 @@ def _absolute_progression_scale(
     suffix = "Relative" if operation == "relative" else "Absolute"
     tokens = tuple(_clean_token(value).casefold() for value in arguments[2:])
     explicit_level_modifier = "levelmodifier" in tokens
+    if (database.legacy_r225 and explicit_level_modifier
+            and modifier.kind.casefold() in {"healthpoints", "maxhealthpoints"}):
+        named_column = tokens[tokens.index("levelmodifier") + 1:][:1]
+        if named_column == ("hpperlevel",):
+            return database.progression_factor(level, "HPperLevel")
     factor_name = next(
         (
             _clean_token(value)
@@ -1957,7 +1966,7 @@ def _calculate_vitality(
     )
     base_pool = database.base_health(class_name, level)
     vitality_scale = database.progression_factor(level, "BasePowerFactorRelative")
-    if vitality_scale > 1.0:
+    if not database.legacy_r225 and vitality_scale > 1.0:
         # The client's attribute engine scales the pool by the level power
         # curve, but only part of its excess over 1.0 reaches the sheet.
         # Measured on a level 55 character whose raw pool is 115120.187 with

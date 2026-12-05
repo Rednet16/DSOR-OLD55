@@ -494,13 +494,12 @@ class PlayerResourceService:
             inventory.health_points = float(current)
             inventory.secondary_resource = float(current_resource)
         if combat is not None and (publish or health_maximum_changed):
-            # ActorStatsUpdate has no maximum. Keep it ordered with the paired
-            # Hit snapshot, and read the latest pool only after taking the
-            # publication lock in case a concurrent resource tick was queued.
+            # The equipment update supplies the owner's new capacity. An extra
+            # Hit for the same change displays a red zero above the character.
             PlayerResourceService._publish_player_vitals_update(
                 s, combat, actor_id,
                 label="player-vitals-reconciled",
-                include_health_snapshot=health_maximum_changed,
+                include_health_snapshot=health_maximum_changed and not inventory_changed,
                 health_snapshot_label="player-vitals-max-reconciled",
             )
         elif publish:
