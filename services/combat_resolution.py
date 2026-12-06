@@ -4409,8 +4409,9 @@ class CombatResolutionService:
         resource_definition = (
             definition if "currskillresource" in tick_kinds else None
         )
+        lightning_wave = definition.resource_id == "item_pw_sigrismarr_ranger_bonus" and "minion" in tick_kinds
         if program is None:
-            if not tick_kinds & {
+            if not lightning_wave and not tick_kinds & {
                 "activecooldown", "actorcooldownreset", "actorstatuseffect",
                 "currskillresource",
             }:
@@ -4418,6 +4419,9 @@ class CombatResolutionService:
             interval = max(1.0 / SERVER_TICKS_PER_SECOND, cooldown_interval)
             duration = max(0, definition.duration_ticks) / SERVER_TICKS_PER_SECOND
             count = int(math.floor(duration / interval + 1e-6))
+            if lightning_wave:
+                # Its terminal Minion instruction owns the expiry boundary.
+                count = max(0, math.ceil(duration / interval) - 1)
             if count <= 0:
                 return
             program = (interval, 0.0, count, definition.delay_ticks / SERVER_TICKS_PER_SECOND)
@@ -4446,6 +4450,7 @@ class CombatResolutionService:
                     int(count),
                     resource_definition,
                     bool(repeat_until_expiry),
+                    definition if lightning_wave else None,
                 ),
             )
             timer.daemon = True
@@ -4460,7 +4465,7 @@ class CombatResolutionService:
             instance_id: int, interval: float,
             fraction: float, remaining_ticks: int,
             resource_definition=None,
-            repeat_until_expiry: bool = False) -> None:
+            repeat_until_expiry: bool = False, lightning_wave=None) -> None:
         replacement = None
         healing_transition = None
         cooldown_catalog = None
@@ -4562,6 +4567,7 @@ class CombatResolutionService:
                         remaining_ticks,
                         resource_definition,
                         bool(repeat_until_expiry),
+                        lightning_wave,
                     ),
                 )
                 replacement.daemon = True
@@ -4570,6 +4576,10 @@ class CombatResolutionService:
                 s.gameplay_projectile_timers.pop(timer_key, None)
         if replacement is not None:
             replacement.start()
+        if lightning_wave is not None:
+            CharacterService._spawn_socket_status_minions(
+                s, lightning_wave, server_tick=s.gameplay_chase_server_tick,
+            )
         if not getattr(runtime[0], "item_set_program", False):
             children = combat.player_status_tick_effects(int(runtime[0].effect_id))
             if children:

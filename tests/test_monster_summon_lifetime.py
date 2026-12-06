@@ -8,6 +8,7 @@ leash/vicinity reset can bring the actor back. Their caster's death or reset
 retires them early. ``LifeTime`` 0 summons (Heredur's skeletons) stay.
 """
 
+import math
 import threading
 import time
 from types import SimpleNamespace
@@ -18,7 +19,7 @@ from dso_server.gameplay.local_combat_state import (
     LocalCombatState,
     MonsterSummonRequest,
 )
-from dso_server.gameplay.local_monster_state import load_local_monster_encounter
+from dso_server.gameplay.local_monster_state import _load_runtime_template, load_local_monster_encounter
 from dso_server.paths import DEFAULT_STATIC_DB_PATH
 from dso_server.protocol.gameplay_protocol import decode_discard_monster_batch
 from dso_server.services.monster_summons import (
@@ -255,3 +256,35 @@ def test_status_minions_with_a_lifetime_are_queued():
     combat._queue_monster_status_minions(arena.caster, attack, (0.0, 0.0, 0.0), 0.0, 0.0)
     combat.release_due_monster_summons(now=0.1)
     assert sorted(r.template_id for r in combat.pending_monster_summons) == sorted((ILLUSION, PORTAL))
+
+
+@pytest.mark.parametrize("boss,effect_id,turns", [
+    ("boss_heredur", "boss_heredur_effect_missile_wave", (0,) * 5),
+    ("boss_khalys", "boss_khalys_melee_attack", (240, 120, 180)),
+])
+def test_boss_wave_keeps_cast_facing_when_player_sidesteps(boss, effect_id, turns):
+    arena = Arena()
+    state = arena.combat
+    skill = next(skill for skill in _load_runtime_template(DEFAULT_STATIC_DB_PATH, boss)[0]
+                 if effect_id in skill.user_status_effects)
+    centre = state.monster_positions[arena.caster]
+    yaw = 0.7
+    now = time.perf_counter()
+    state._queue_status_minion_effects(
+        arena.caster, state._load_monster_user_effects(skill), centre, yaw, now,
+    )
+    _, request = state._delayed_monster_summons.pop()
+    arena.server._spawn_monster_summons(arena.viewers[0], (request,))
+    actors = sorted(state.monster_summoned_actor_ids[arena.caster])
+    assert len(actors) == len(turns)
+    target = state.encounter.coordinate_frame.world_to_wire((centre[0] + 8, centre[1], centre[2]))
+    for actor, turn in zip(actors, turns):
+        expected = yaw + math.radians(turn)
+        assert state.monster_yaws[actor] == pytest.approx(expected)
+        assert state.monsters[actor].run_speed == 0
+        shot, = state.maybe_start_monster_attacks(
+            target, server_tick=500, now=now + 3, eligible_actor_ids={actor},
+        )
+        assert shot.aim_angle == pytest.approx(expected)
+        assert shot.direction == pytest.approx((-math.sin(expected), 0, -math.cos(expected), 0))
+        assert shot.lane_reach > 0

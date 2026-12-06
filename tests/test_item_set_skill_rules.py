@@ -313,3 +313,57 @@ def test_the_modified_skill_carries_every_rule_the_procs_used_to_add(owner, sets
         assert carried.chance == pytest.approx(min(1.0, rule.chance))
         checked += 1
     assert checked
+
+
+@pytest.mark.parametrize("populated", [True], indirect=True)
+def test_sigrismarr_adrenaline_lightning_and_frost(owner, sets, clock, populated):
+    from dso_server.protocol.combat_protocol import SHIFTED_SKILL_COMMAND
+
+    state = owner.gameplay_combat_state
+    bonus_id = "item_pw_sigrismarr_ranger_bonus"
+    owner.gameplay_character.class_id = 2
+    equip(owner, sets, 1, "set_ranger_sigrismarr_T3", "ranger")
+    assert all(e.resource_id != bonus_id for e in cast_user_effects(owner, "adrenalin"))
+    equip(owner, sets, 2, "set_ranger_sigrismarr_T3", "ranger")
+    bonus, = (e for e in cast_user_effects(owner, "adrenalin") if e.resource_id == bonus_id)
+    (aura, (frost,), _, follows), = state.player_user_effect_location_auras((bonus,))
+    assert follows and aura.aura_radius == pytest.approx(2.5)
+    assert frost.duration_ticks == 100
+    assert frost.values[:2] == pytest.approx((-.5, -.15))
+    target = state.encounter.actor_ids[0]
+    state.monster_health[target] = 10 ** 8
+    owner.gameplay_spawn_position = state.monster_positions[target]
+    CharacterService._send_player_skill_status_effects(
+        owner, (bonus,), server_tick=500, label="test-adrenaline",
+    )
+    state.apply_player_location_auras(
+        now=clock.value, server_tick=500,
+        player_positions={owner.gameplay_remote_actor_id: owner.gameplay_spawn_position},
+    )
+    assert state._status_scale(target, "Speed", "Movement", now=clock.value) == pytest.approx(.5)
+    assert state._status_scale(target, "Speed", "Skills", now=clock.value) == pytest.approx(.85)
+
+    def run_timer(prefix):
+        timer, = (timer for key, timer in owner.gameplay_projectile_timers.items()
+                  if key[0] == prefix)
+        timer.callback(*timer.args, **timer.kwargs)
+
+    for seconds in (0, 2, 4):
+        clock.value = 1000 + seconds
+        owner.gameplay_chase_server_tick = 500 + seconds * 25
+        if seconds:
+            run_timer("player-status-tick" if seconds == 2 else "item-set-program-expire")
+        run_timer("socket-status-minion")
+        summon = max(state.player_summons.values(), key=lambda s: s.actor_id)
+        assert summon.definition.monster_template_id == "itemset_lightning_avenger"
+        shot, = state.maybe_start_player_summon_attacks(
+            {}, server_tick=owner.gameplay_chase_server_tick, now=clock.value + .04)
+        assert shot.command_id == SHIFTED_SKILL_COMMAND
+        hits, _ = state.resolve_due_player_summon_attacks(now=shot.due_at + .01)
+        assert hits
+        assert hits[0].damage == round(sum(summon.player_damage_range) * 1.5)
+    assert not any(key[0] in {"socket-status-minion", "player-status-tick"}
+                   for key in owner.gameplay_projectile_timers)
+    assert not state.maybe_start_player_summon_attacks(
+        {}, server_tick=680, now=clock.value + 3,
+    )

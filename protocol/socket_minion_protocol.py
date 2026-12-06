@@ -61,6 +61,7 @@ class SocketMinionDefinition:
     movement_locked: bool = False
     map_level_scaling: bool = False
     map_scaling_difficulty: int = 0
+    attack_cooldown_seconds: float = 0.0
     patrol_points: tuple[tuple[float, float, float], ...] = ()
 
 
@@ -191,6 +192,7 @@ def load_socket_minion_definition(
             hit_frame if attack_type == "Sustained" else skill_unblock
         ) / SERVER_TICKS_PER_SECOND,
     )
+    lightning_avenger = monster_template_id == "itemset_lightning_avenger"
     count = max(1, int(amount))
     normalized_offset = tuple(float(value) for value in offset)
     if len(normalized_offset) != 4:
@@ -214,7 +216,7 @@ def load_socket_minion_definition(
         attack_interval_seconds=attack_interval,
         attack_playback_interval_seconds=attack_interval,
         attack_playback_enabled=bool(
-            sequence and sequence.casefold() != "empty_sequence"
+            lightning_avenger or (sequence and sequence.casefold() != "empty_sequence")
         ),
         startup_duration_seconds=summon_startup_seconds(*row[5:9]),
         attack_initial_delay_seconds=0.0,
@@ -225,6 +227,8 @@ def load_socket_minion_definition(
         move_speed=(0.0 if monster_template_id.startswith("minion_holysoul_") else max(0.0, float(row[3] or 0.0))),
         aggro_range=aggro_range,
         taunt_radius=taunt_radius,
+        movement_locked=lightning_avenger,
+        attack_cooldown_seconds=float(attack_row[7]) if lightning_avenger and attack_row else 0.0,
     )
 
 

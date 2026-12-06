@@ -314,6 +314,9 @@ def _terminal_programs(s, definitions, *, server_tick, reason, _publication=None
     publication = [] if root else _publication
     stop_names, health_program, terminal_children = set(), [], []
     for definition in definitions:
+        if reason == "done" and definition.resource_id == "item_pw_sigrismarr_ranger_bonus":
+            # The aura repeats its start summon in StopModifiers at natural expiry.
+            CharacterService._spawn_socket_status_minions(s, definition, server_tick=server_tick)
         column = 1 if reason == "start" else 3 if reason == "done" else 2
         source = program(path, definition.effect_id)[column]
         if column != 1:

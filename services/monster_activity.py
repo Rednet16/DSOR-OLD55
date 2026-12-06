@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dso_server.gameplay.local_mount_state import mount_damage_threshold
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
 
@@ -258,17 +259,6 @@ class MonsterActivityService:
                 getattr(s, "gameplay_remote_actor_id", None)
                 or CharacterService._remote_actor_id(character.character_id)
             )
-            if any(
-                int(resolution.target_actor_id) == local_server_actor_id
-                and int(resolution.damage) > 0
-                for resolution in resolutions
-            ):
-                CharacterService._cancel_mount_cast(
-                    s, "interrupted by monster damage"
-                )
-                CharacterService._remove_mount_ride(
-                    s, reason="interrupted by monster damage"
-                )
         for transition in return_home_transitions:
             if transition.active:
                 CharacterService._send_monster_return_home_transition(
@@ -508,7 +498,9 @@ class MonsterActivityService:
                             attack.attacker_actor_id,
                             context,
                             max(1, int(definition.hit_frame))
-                            if definition is not None else 1,
+                            if definition is not None else max(1, (
+                                (attack.impact_tick - attack.server_tick) & 0xFFFFFFFF
+                            ) - attack.hit_frame),
                         )
                     )
                 elif attack.command_id == TARGET_SKILL_COMMAND:
@@ -846,6 +838,15 @@ class MonsterActivityService:
                 int(resolution.target_actor_id) == int(local_server_actor_id)
                 and int(resolution.current_health) <= 0
             )
+            if resolution.target_actor_id == local_server_actor_id and resolution.damage > 0:
+                if s.gameplay_mount_cast is not None:
+                    CharacterService._cancel_mount_cast(s, "interrupted by monster damage")
+                if s.gameplay_mount_ride is not None and (
+                    local_player_lethal or resolution.killed
+                    or resolution.damage / max(1, resolution.maximum_health)
+                    >= mount_damage_threshold(combat.encounter.static_database_path)
+                ):
+                    CharacterService._remove_mount_ride(s, reason="interrupted by monster damage")
             mapped = replace(
                 resolution,
                 # HitCommand resolves these IDs through the world actor

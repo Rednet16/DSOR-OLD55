@@ -249,6 +249,8 @@ class MonsterSummonService:
                     print(f"[{GAMEPLAY_SERVICE_NAME}] cannot summon "
                           f"{request.template_id!r}: {exc}")
                     break
+                if index < len(request.spawn_yaws):
+                    monster = replace(monster, field_a0=request.spawn_yaws[index])
                 monsters.append(monster)
                 definitions.append(definition)
             if not monsters:

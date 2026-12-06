@@ -9,7 +9,9 @@ the player's movement speed.
 
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 import sqlite3
 
@@ -63,6 +65,16 @@ BLACK_BEAR_MOUNT = MountDefinition(
 LOCAL_MOUNTS = {
     BLACK_BEAR_MOUNT.stickerbook_resource_id: BLACK_BEAR_MOUNT,
 }
+
+
+@lru_cache(maxsize=8)
+def mount_damage_threshold(static_database_path: str | Path) -> float:
+    """Fraction of maximum HP a single hit must take to interrupt a ride."""
+    uri = Path(static_database_path).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        fraction, = db.execute("SELECT DisturbMountDamageThreshold FROM _Globals").fetchone()
+    # The source is a single-precision float (0.05 is stored as 0.050000000745).
+    return float(format(fraction, ".7g"))
 
 
 def with_captured_timing(definition: MountDefinition) -> MountDefinition:

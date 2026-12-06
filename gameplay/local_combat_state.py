@@ -1760,6 +1760,7 @@ class MonsterSummonRequest:
     caster_generation: int | None = None
     # An authored ON:DIE incident deliberately spawns after its caster dies.
     survives_caster_death: bool = False
+    spawn_yaws: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -7017,7 +7018,8 @@ class LocalCombatState:
             if effect.chance <= 0.0:
                 continue
             by_template: dict[str, list[tuple[float, float, float]]] = {}
-            for template_id, amount, (ox, oy, oz, _turn) in (
+            spawn_yaws: dict[str, list[float]] = {}
+            for template_id, amount, (ox, oy, oz, turn_degrees) in (
                 self.player_status_minion_specs(effect)
             ):
                 if _monster_template_lifetime(static_path, template_id) < 0.0:
@@ -7029,6 +7031,9 @@ class LocalCombatState:
                 )
                 count = min(16, max(1, int(amount)))
                 positions = by_template.setdefault(template_id, [])
+                spawn_yaws.setdefault(template_id, []).extend(
+                    [yaw + math.radians(turn_degrees)] * count
+                )
                 for index in range(count):
                     angle = math.tau * index / count
                     radius = 1.25 if count > 1 else 0.0
@@ -7048,6 +7053,7 @@ class LocalCombatState:
                         position=tuple(float(v) for v in centre[:3]),
                         level=int(monster.level),
                         positions=tuple(positions),
+                        spawn_yaws=tuple(spawn_yaws[template_id]),
                         caster_generation=(
                             None if survives_caster_death
                             else self._monster_summon_generations.get(int(actor_id), 0)
@@ -15789,7 +15795,8 @@ class LocalCombatState:
                 or (
                     actor_id in self.last_player_summon_attack_at
                     and current_time - self.last_player_summon_attack_at[actor_id]
-                    < attack_interval_seconds / summon_skill_speed
+                    < max(attack_interval_seconds / summon_skill_speed,
+                          getattr(definition, "attack_cooldown_seconds", 0.0))
                 )
             ):
                 continue
@@ -16071,6 +16078,7 @@ class LocalCombatState:
                 "Ranged": BULLET_SKILL_COMMAND,
                 "RangedTarget": TARGET_BULLET_SKILL_COMMAND,
                 "RangedTargetPoint": TARGET_POINT_BULLET_SKILL_COMMAND,
+                "Shifted": SHIFTED_SKILL_COMMAND,
                 "Melee": SKILL_COMMAND,
                 "Sustained": SUSTAINED_SKILL_COMMAND,
             }.get(attack_skill_type, 0)
@@ -16166,6 +16174,8 @@ class LocalCombatState:
                 }
                 else geometry.hit_frame / SERVER_TICKS_PER_SECOND / summon_skill_speed
             )
+            if command_id == SHIFTED_SKILL_COMMAND:
+                impact_delay += max(1, attack_loop_start_frame) / SERVER_TICKS_PER_SECOND / summon_skill_speed
             impact_tick = (
                 start_tick
                 + round(impact_delay * SERVER_TICKS_PER_SECOND)
@@ -16184,7 +16194,8 @@ class LocalCombatState:
                 # Mirrors the summon's pending-hit/effect cast key.
                 cast_id=(start_tick + actor_id * 257) & 0xFFFFFFFF,
                 impact_tick=impact_tick,
-                hit_frame=round(geometry.hit_frame / summon_skill_speed),
+                hit_frame=round((max(1, attack_loop_start_frame) if command_id == SHIFTED_SKILL_COMMAND
+                                 else geometry.hit_frame) / summon_skill_speed),
                 motion_unblock_frame=(
                     round((attack_motion_unblock_frame or geometry.hit_frame) / summon_skill_speed)
                 ),
@@ -16434,7 +16445,22 @@ class LocalCombatState:
                 and pending.geometry.targeting_type.casefold()
                 in {"angle", "cone"}
             )
-            for target_actor_id in pending.target_actor_ids:
+            targets = pending.target_actor_ids
+            if attack.command_id == SHIFTED_SKILL_COMMAND:
+                # Lightning lands on the marked ground. Resolve occupants at impact.
+                centre = attack.target_position
+                radius = pending.geometry.hit_range
+                targets = tuple(
+                    target for target in self.living_actor_ids
+                    if self.monster_hostile_to_player(target, summon.owner_actor_id)
+                    and self._distance(centre, self.monster_positions[target])
+                    <= radius + self.monsters[target].collision_radius
+                ) + tuple(
+                    target for target in hostile_by_owner.get(summon.owner_actor_id, ())
+                    if player_positions and target in player_positions
+                    and self._distance(centre, player_positions[target]) <= radius
+                )
+            for target_actor_id in targets:
                 target = self.monsters.get(target_actor_id)
                 if target is None:
                     if (
@@ -17595,6 +17621,12 @@ class LocalCombatState:
                 continue
             # A statue trap's missiles fly on while it fires the next one.
             fixed_lane = monster.fixed_direction
+            # These temporary emitters fire across their summoner's cast frame.
+            # Keep their normal cooldown and activation range.
+            straight_emitter = monster.template_id in {
+                'boss_heredur_bullet_spawn_straight',
+                'boss_khalys_bullet_spawn_straight',
+            }
             pending_attack = self.pending_monster_attacks.get(actor_id)
             boss_projectile_in_flight = (
                 pending_attack is not None
@@ -17787,7 +17819,7 @@ class LocalCombatState:
                     continue
                 # A bullet that would strike a wall between them is not
                 # fired: it flew through it doing nothing.
-                if self._monster_shot_blocked(
+                if not straight_emitter and self._monster_shot_blocked(
                     definition, monster_position, attack_target_world
                 ):
                     continue
@@ -17830,7 +17862,7 @@ class LocalCombatState:
                 except (AttributeError, NavigationError, CollisionTerrainError, ValueError):
                     continue
             lane = (
-                fixed_lane
+                (fixed_lane or straight_emitter)
                 and definition.command_id in {
                     BULLET_SKILL_COMMAND,
                     TARGET_BULLET_SKILL_COMMAND,

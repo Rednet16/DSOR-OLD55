@@ -1976,6 +1976,8 @@ def _load_monster(
         # static data. Treat omitted values as zero so these authored actors
         # can be materialized by the legacy encounter.
         resistance_text = "0"
+    if template_id == "itemset_lightning_avenger" and not str(resistance_text).strip():
+        resistance_text = "0"
     resistances = _parse_resistances(resistance_text)
     # ScaleMonsterForRank() unconditionally looks up these attributes. Retail
     # omits shield (8) and physical armor (20) from this particular snapshot
@@ -2723,6 +2725,7 @@ def _load_runtime_template(
     static_strategies = {
         "staticstrategy", "noturnstaticstrategy",
         "noturnnotargetstaticstrategy", "sleeplessstaticstrategy",
+        "ghostnoturnsleeplessstaticstrategy",
         "boss04strategy",
         "boss03strategy",
     }
